@@ -1,5 +1,6 @@
 """Concurrent HTTP benchmark for a running AgentGuard gateway."""
 import argparse
+import math
 import asyncio
 import json
 import statistics
@@ -12,19 +13,20 @@ def percentile(values, pct):
     ordered = sorted(values)
     if not ordered:
         return 0.0
-    return ordered[min(len(ordered) - 1, int(round((pct / 100) * (len(ordered) - 1))))]
+    return ordered[min(len(ordered) - 1, max(0, math.ceil((pct / 100) * len(ordered)) - 1))]
 
 
 async def run(args):
     latencies, statuses = [], {}
-    errors = 0
+    transport_errors = 0
+    non_2xx_responses = 0
     lock = asyncio.Lock()
     started = time.perf_counter()
     limits = httpx.Limits(max_connections=args.concurrency,
                           max_keepalive_connections=args.concurrency)
     async with httpx.AsyncClient(base_url=args.url, timeout=args.timeout, limits=limits) as client:
         async def worker(worker_id, count):
-            nonlocal errors
+            nonlocal transport_errors, non_2xx_responses
             local_latencies, local_statuses, local_errors = [], {}, 0
             for sequence in range(count):
                 payload = {"agent_id": f"benchmark-agent-{worker_id}",
@@ -33,16 +35,17 @@ async def run(args):
                 try:
                     response = await client.post("/v1/execute", json=payload)
                     local_statuses[response.status_code] = local_statuses.get(response.status_code, 0) + 1
-                    if response.status_code >= 500:
-                        local_errors += 1
+                    if not 200 <= response.status_code < 300:
+                        local_non_2xx += 1
                 except httpx.HTTPError:
-                    local_errors += 1
+                    local_transport_errors += 1
                 local_latencies.append((time.perf_counter() - before) * 1000)
             async with lock:
                 latencies.extend(local_latencies)
                 for code, count_value in local_statuses.items():
                     statuses[code] = statuses.get(code, 0) + count_value
-                errors += local_errors
+                transport_errors += local_transport_errors
+                non_2xx_responses += local_non_2xx
 
         base, extra = divmod(args.requests, args.concurrency)
         await asyncio.gather(*(worker(i, base + (i < extra))
@@ -58,7 +61,10 @@ async def run(args):
             "p95": round(percentile(latencies, 95), 3),
             "p99": round(percentile(latencies, 99), 3),
         },
-        "status_counts": statuses, "transport_or_server_errors": errors,
+        "successful_responses": sum(count for code, count in statuses.items() if 200 <= code < 300),
+        "non_2xx_responses": non_2xx_responses,
+        "transport_errors": transport_errors,
+        "status_counts": statuses,
     }, indent=2))
 
 
