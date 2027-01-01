@@ -52,16 +52,38 @@ class ToolCallRequest(BaseModel):
     simulate_failure: bool = False
 
 
-@app.middleware("http")
-async def add_latency_header(request: Request, call_next):
-    import time
+class AgentGuardTelemetryMiddleware:
+    """Pure ASGI telemetry middleware; avoids BaseHTTPMiddleware task overhead."""
 
-    started = time.perf_counter()
-    response = await call_next(request)
-    response.headers["X-AgentGuard-Latency-MS"] = f"{(time.perf_counter() - started) * 1000:.3f}"
-    response.headers["X-AgentGuard-Gateway"] = "Active"
-    return response
+    def __init__(self, app):
+        self.app = app
 
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        import time
+
+        started = time.perf_counter()
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers.extend([
+                    (
+                        b"x-agentguard-latency-ms",
+                        f"{(time.perf_counter() - started) * 1000:.3f}".encode("ascii"),
+                    ),
+                    (b"x-agentguard-gateway", b"Active"),
+                ])
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+app.add_middleware(AgentGuardTelemetryMiddleware)
 
 @app.get("/health")
 async def health(request: Request):
