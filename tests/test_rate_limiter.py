@@ -1,4 +1,5 @@
 import asyncio
+
 from app.rate_limiter import RedisTokenBucket
 
 
@@ -8,8 +9,10 @@ class FakeRedis:
         self.args = None
 
     def register_script(self, source):
-        assert 'redis.call("HSET"' in source
+        assert 'redis.call("GET"' in source
+        assert 'redis.call("SET"' in source
         assert 'redis.call("TIME")' in source
+        assert '"EX", 3600' in source
 
         async def execute(*, keys, args):
             self.keys, self.args = keys, args
@@ -23,5 +26,5 @@ def test_rate_limiter_calls_atomic_script():
     limiter = RedisTokenBucket(client, capacity=4, refill_rate=2.0)
     allowed, remaining = asyncio.run(limiter.check("agent-1", "tool-a"))
     assert allowed is True and remaining == 3
-    assert client.keys == ["rate_limit:agent-1:tool-a"]
+    assert client.keys == ["rate_limit:v2:agent-1:tool-a"]
     assert client.args == [4, 2.0]
