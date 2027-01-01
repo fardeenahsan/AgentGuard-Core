@@ -7,6 +7,8 @@ AgentGuard-Core is a gateway prototype for AI-agent tool calls. It combines a Re
 - Per-agent, per-tool token buckets.
 - Atomic Redis Lua decisions shared by gateway workers.
 - Async Redis I/O in the FastAPI request path.
+- Fail-closed behavior when Redis is unavailable (HTTP 503 rather than bypassing rate limits).
+- Rate-limit checks run before reserving a circuit-breaker probe, so rejected requests cannot strand HALF_OPEN recovery.
 - Native C++ circuit breaker called through Python `ctypes`.
 - CLOSED, OPEN, and HALF_OPEN states, with one half-open probe at a time.
 - Health endpoint and latency / circuit-state response headers.
@@ -48,7 +50,7 @@ Default bucket capacity is 5 requests and refill rate is 1 token/second. Exceedi
 ## Tests
 
 ```powershell
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
