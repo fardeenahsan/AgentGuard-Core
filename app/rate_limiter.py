@@ -20,7 +20,7 @@ class RedisTokenBucket:
         self.script = client.register_script(LUA_SCRIPT)
 
     async def check(self, agent_id: str, tool_name: str) -> tuple[bool, int]:
-        key = f"rate_limit:v2:{agent_id}:{tool_name}"
+        key = f"rate_limit:{agent_id}:{tool_name}"
         allowed, remaining = await self.script(
             keys=[key], args=[self.capacity, self.refill_rate]
         )
