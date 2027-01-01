@@ -55,7 +55,7 @@ def test_execute_success_and_headers():
     assert response.headers["x-agentguard-gateway"] == "Active"
     assert "x-agentguard-latency-ms" in response.headers
     assert response.headers["x-agentguard-circuit-state"] == "CLOSED"
-    assert response.headers["x-agentguard-rateLimit-remaining".lower()] == "4"
+    assert response.headers["x-agentguard-ratelimit-remaining"] == "4"
     assert breaker.allow_calls == 1
     assert breaker.successes == 1
 
