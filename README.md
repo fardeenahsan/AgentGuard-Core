@@ -1,106 +1,117 @@
-﻿# AgentGuard-Core
+# AgentGuard-Core
 
-A high-performance, multi-language resilience middleware and control plane for autonomous AI agents. Designed to sit between agent orchestration frameworks and downstream tools, preventing cascading failures, unbounded API costs, and race conditions under heavy concurrent load.
+AgentGuard-Core is a gateway prototype for AI-agent tool calls. It combines a Redis-backed token-bucket rate limiter with a native C++ circuit breaker behind a FastAPI HTTP endpoint.
 
----
+## Implemented
 
-## Architecture & Problem Statement
+- Per-agent, per-tool token buckets.
+- Atomic Redis Lua decisions shared by gateway workers.
+- Async Redis I/O in the FastAPI request path.
+- Fail-closed behavior when Redis is unavailable (HTTP 503 rather than bypassing rate limits).
+- Rate-limit checks run before reserving a circuit-breaker probe, so rejected requests cannot strand HALF_OPEN recovery.
+- Native C++ circuit breaker called through Python `ctypes`.
+- CLOSED, OPEN, and HALF_OPEN states, with one half-open probe at a time.
+- Health endpoint and latency / circuit-state response headers.
+- Pure ASGI telemetry middleware and disabled Uvicorn access logging to reduce per-request hot-path overhead.
+- Multi-stage Docker build that compiles the C++ library and copies it into the runtime image.
 
-Autonomous agents frequently trigger unconstrained tool calls (database queries, external REST APIs, LLM sub-invocations). Without proper backpressure, a single failing downstream dependency can cause resource exhaustion across the entire cluster. 
+Tool execution is currently simulated. This is a gateway/resilience prototype, not yet a real agent-framework or downstream-service integration.
 
-`AgentGuard-Core` provides a low-overhead proxy layer enforcing two core safety invariants:
-1. **Atomic Rate Limiting** to control token consumption and throughput per agent.
-2. **Circuit Breaking** to fast-fail traffic during downstream degradation without incurring garbage collection or interpreter lock overhead.
-
-```
-[ AI Agent Runtime ]
-        │
-        ▼ (HTTP POST /v1/execute)
-[ FastAPI Async Gateway ]
-        ├──► [ Redis (Lua Scripting) ] ───► Atomic Token Bucket Rate Limiter
-        └──► [ C++ State Machine (`libcircuit.so`) ] ───► O(1) Memory-Safe Circuit Breaker via FFI (`ctypes`)
-```
-
----
-
-## Core Technical Decisions & Trade-Offs
-
-### 1. C++ FFI (`ctypes`) over Pure Python for State Management
-* **The Problem:** Python's Global Interpreter Lock (GIL) and garbage collection pauses introduce unpredictable latency variance when evaluating high-frequency state machine transitions under concurrent request loads.
-* **The Solution:** The circuit breaker state machine is written in native C++, compiled into a shared library (`libcircuit.so`) with `-O3` optimization, and bound directly via Python `ctypes`. This guarantees $O(1)$ state evaluation with zero managed-runtime overhead during hot-path checks.
-
-### 2. Redis + Lua for Distributed Rate Limiting
-* **The Problem:** Standard check-then-set application logic in Python creates race conditions under high concurrency, leading to rate-limit leakage.
-* **The Solution:** The token bucket algorithm is implemented entirely inside an atomic **Redis Lua script**. Redis executes the script atomically, ensuring zero race conditions across multiple gateway replicas without locking the application layer.
-
----
-
-## Technical Stack
-
-* **Gateway & Routing:** Python 3.11, FastAPI, Uvicorn (Async I/O event loop)
-* **Core Runtime / FFI:** C++, POSIX threads, `g++` (`-fPIC -shared -O3`)
-* **State & Concurrency Control:** Redis 7, Lua scripting
-* **Containerization:** Docker, multi-stage builds, Docker Compose
-
----
-
-## Project Layout
+## Architecture
 
 ```text
-agentguard-core/
-├── main.py               # FastAPI application & FFI bindings
-├── circuit.cpp           # Native C++ circuit breaker state machine
-├── libcircuit.so         # Compiled shared object binary
-├── Dockerfile            # Container build instructions & C++ compiler pipeline
-├── docker-compose.yml    # Local multi-service orchestration (Gateway + Redis)
-├── requirements.txt      # Python dependencies
-└── README.md
+Agent / Client -> FastAPI async gateway
+                    |-> C++ circuit breaker (ctypes)
+                    |-> Async Redis -> atomic Lua token bucket
 ```
 
----
+## Run with Docker Compose
 
-## Quick Start (Docker)
+Requirements: Docker Desktop with its Linux container engine running.
 
-Ensure Docker and Docker Compose are installed, then run:
+```powershell
+docker compose up --build -d
+docker compose ps
+Invoke-RestMethod http://localhost:8000/health
+```
 
-```bash
-# Clone the repository
-git clone https://github.com/YOUR_USERNAME/agentguard-core.git
-cd agentguard-core
+Example request:
 
-# Build and spin up the containerized stack
+```powershell
+$body = @{
+  agent_id = "agent_alpha"
+  tool_name = "database_query"
+  payload = @{}
+} | ConvertTo-Json
+Invoke-RestMethod -Uri "http://localhost:8000/v1/execute" -Method Post -ContentType "application/json" -Body $body
+```
+
+Default bucket capacity is 5 requests and refill rate is 1 token/second. Exceeding the budget returns HTTP 429. Three consecutive simulated downstream failures open the circuit; an open circuit returns HTTP 503. Set `"simulate_failure": true` in the JSON body to exercise the demonstration failure path.
+
+## Tests
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+The Python tests cover API behavior, Redis failure handling, rate-limit ordering, and the rate-limiter wrapper. The native C++ shared library is built in CI, and `tests/test_native_circuit_breaker.py` exercises CLOSED → OPEN → HALF_OPEN → CLOSED recovery plus failed-probe reopening against the real compiled library.
+
+For an end-to-end check against the running Docker Compose stack, use a separate terminal:
+
+```powershell
+python scripts/smoke_test.py --url http://localhost:8000
+```
+
+The smoke test verifies the default five-token bucket returns five HTTP 200 responses followed by HTTP 429, then triggers three simulated downstream failures, verifies HTTP 503 while the circuit is OPEN, waits for the 10-second cooldown, and verifies a successful HALF_OPEN recovery probe. It takes approximately 11 seconds plus request time. Run it against a clean stack with default rate-limit settings; it deliberately uses unique agent IDs to avoid collisions with earlier tests. Runtime dependencies are separated from test-only dependencies.
+
+## Benchmark
+
+The benchmark sends concurrent POST requests to `/v1/execute` and reports throughput, mean latency, nearest-rank p50/p95/p99 latency, status counts, successful 2xx responses, non-2xx responses, and transport errors. HTTP 4xx responses (including 429) are not counted as successful throughput.
+
+Measurements on the local Docker environment, each with 10,000 requests at concurrency 100 and an elevated token-bucket budget:
+
+| Configuration | Throughput | Mean | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|---:|
+| Original hash-backed limiter, 1 worker | 118.32 RPS | 798.116 ms | 512.466 ms | 2,509.15 ms | 4,117.488 ms |
+| Original limiter, 4 workers | 98.70 RPS | 961.263 ms | 568.524 ms | 3,186.611 ms | 5,859.6 ms |
+| Compact string-backed limiter, 1 worker | 107.16 RPS | 883.927 ms | 588.924 ms | 2,709.516 ms | 4,353.646 ms |
+| Latest hot-path build, 1 worker | **129.93 RPS** | **724.712 ms** | **479.497 ms** | **2,227.333 ms** | **3,580.285 ms** |
+
+The latest hot-path build was measured at 10,000 requests and concurrency 100: 10,000 HTTP 200 responses, zero non-2xx responses, and zero transport errors. Compared with the earlier 118.32 RPS one-worker baseline, this run delivered 9.8% higher throughput, with p95 latency 11.2% lower. The latest run used the local Docker environment and an elevated token-bucket budget to measure gateway throughput rather than rate-limit rejection behavior. These results are environment-specific, are not production capacity guarantees, and should be reproduced with the benchmark script before being used as claims. The four-worker and compact string-backed variants performed worse than the original one-worker/hash-backed baseline on this machine, so the implementation retains the hash-backed Redis Lua limiter and one Uvicorn worker.
+
+Run the benchmark from the repository root:
+
+```powershell
+$env:DEFAULT_BUCKET_CAPACITY="1000000"; $env:DEFAULT_REFILL_RATE="1000000"; docker compose up --build -d --force-recreate gateway; python scripts/benchmark.py --url http://localhost:8000 --requests 10000 --concurrency 100
+```
+
+Restore default rate-limit settings:
+
+```powershell
+Remove-Item Env:DEFAULT_BUCKET_CAPACITY -ErrorAction SilentlyContinue
+Remove-Item Env:DEFAULT_REFILL_RATE -ErrorAction SilentlyContinue
+docker compose down
 docker compose up --build -d
 ```
 
-### Verifying Gateway Health & Telemetry
+## Configuration
 
-Send a test payload through the gateway:
+| Variable | Default | Purpose |
+|---|---:|---|
+| `REDIS_HOST` | `localhost` | Redis hostname |
+| `REDIS_PORT` | `6379` | Redis port |
+| `DEFAULT_BUCKET_CAPACITY` | `5` | Maximum tokens per agent/tool |
+| `DEFAULT_REFILL_RATE` | `1.0` | Tokens replenished per second |
+| `CB_LIB_PATH` | `./libcircuit.so` | Native shared-library path |
 
-```powershell
-Invoke-RestMethod -Uri "http://localhost:8000/v1/execute" -Method Post -ContentType "application/json" -Body '{"agent_id": "agent_alpha", "tool_name": "db", "payload": {}}'
-```
+## Current limitations
 
-**Expected Response:**
-```text
-status          : ALLOWED
-agent_id        : agent_alpha
-tool_name       : db
-remaining_tokens: 4
-output          : Simulated execution of db completed.
-```
-
----
-
-## Telemetry & Observability Headers
-
-Every request processed through the gateway injects low-overhead debugging and MLOps headers for real-time tracing:
-
-* `X-AgentGuard-Gateway`: Confirms active routing through the control plane.
-* `X-AgentGuard-Latency-MS`: Microsecond-precision execution tracking.
-* `X-AgentGuard-Circuit-State`: Real-time state of downstream tool connections (`CLOSED`, `OPEN`, `TRIPPED`).
-
----
+- Tool execution is simulated; authentication, authorization, and real downstream adapters are not implemented.
+- Circuit-breaker state is local to each gateway process, not shared across replicas.
+- Redis and the native library are required at application startup; protections are not silently bypassed if either is missing.
+- Benchmark results must be collected on the target environment before being used as performance claims.
 
 ## License
 
-Distributed under the MIT License.
+MIT
