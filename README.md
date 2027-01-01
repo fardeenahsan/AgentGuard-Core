@@ -55,7 +55,15 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The Python tests cover API behavior, Redis failure handling, rate-limit ordering, and the rate-limiter wrapper. The native C++ test compiles and exercises the circuit breaker when `g++` is available; CI runs it on Ubuntu. Runtime dependencies are separated from test-only dependencies.
+The Python tests cover API behavior, Redis failure handling, rate-limit ordering, and the rate-limiter wrapper. The native C++ shared library is built in CI, and `tests/test_native_circuit_breaker.py` exercises CLOSED → OPEN → HALF_OPEN → CLOSED recovery plus failed-probe reopening against the real compiled library.
+
+For an end-to-end check against the running Docker Compose stack, use a separate terminal:
+
+```powershell
+python scripts/smoke_test.py --url http://localhost:8000
+```
+
+The smoke test verifies the default five-token bucket returns five HTTP 200 responses followed by HTTP 429, then triggers three simulated downstream failures, verifies HTTP 503 while the circuit is OPEN, waits for the 10-second cooldown, and verifies a successful HALF_OPEN recovery probe. It takes approximately 11 seconds plus request time. Run it against a clean stack with default rate-limit settings; it deliberately uses unique agent IDs to avoid collisions with earlier tests. Runtime dependencies are separated from test-only dependencies.
 
 ## Benchmark
 
