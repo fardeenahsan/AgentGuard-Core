@@ -68,8 +68,9 @@ Measurements on the local Docker environment, each with 10,000 requests at concu
 | Original hash-backed limiter, 1 worker | 118.32 RPS | 798.116 ms | 512.466 ms | 2,509.15 ms | 4,117.488 ms |
 | Original limiter, 4 workers | 98.70 RPS | 961.263 ms | 568.524 ms | 3,186.611 ms | 5,859.6 ms |
 | Compact string-backed limiter, 1 worker | 107.16 RPS | 883.927 ms | 588.924 ms | 2,709.516 ms | 4,353.646 ms |
+| Latest hot-path build, 1 worker | **129.93 RPS** | **724.712 ms** | **479.497 ms** | **2,227.333 ms** | **3,580.285 ms** |
 
-The four-worker and compact string-backed variants both performed worse than the original one-worker/hash-backed baseline on this machine. The implementation therefore retains the original hash-backed Redis Lua limiter and one Uvicorn worker. These are measurements from earlier code revisions on the local Docker environment, not measurements of the latest hot-path changes and not production capacity guarantees. Re-run the benchmark after rebuilding before comparing performance. Results depend on host CPU, Docker resource allocation, Redis, and workload.
+The latest hot-path build was measured at 10,000 requests and concurrency 100: 10,000 HTTP 200 responses, zero non-2xx responses, and zero transport errors. Compared with the earlier 118.32 RPS one-worker baseline, this run delivered 9.8% higher throughput, with p95 latency 11.2% lower. The latest run used the local Docker environment and an elevated token-bucket budget to measure gateway throughput rather than rate-limit rejection behavior. These results are environment-specific, are not production capacity guarantees, and should be reproduced with the benchmark script before being used as claims. The four-worker and compact string-backed variants performed worse than the original one-worker/hash-backed baseline on this machine, so the implementation retains the hash-backed Redis Lua limiter and one Uvicorn worker.
 
 Run the benchmark from the repository root:
 
