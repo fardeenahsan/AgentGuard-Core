@@ -1,51 +1,99 @@
-import time
-from fastapi import FastAPI, HTTPException, status, Request
-from pydantic import BaseModel, Field
-from app.rate_limiter import evaluate_rate_limit
+from contextlib import asynccontextmanager
+from typing import Any
 
-app = FastAPI(
-    title="AegisMesh Control Plane Proxy",
-    description="Asynchronous rate-limiting and resilience gateway for AI Agent tool calls",
-    version="0.1.0"
-)
+import redis.asyncio as redis
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field
+
+from app.circuit_breaker import NativeCircuitBreaker
+from app.config import DEFAULT_BUCKET_CAPACITY, DEFAULT_REFILL_RATE, REDIS_HOST, REDIS_PORT
+from app.rate_limiter import RedisTokenBucket
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True,
+                         socket_connect_timeout=3, socket_timeout=3, health_check_interval=30)
+    breaker = None
+    try:
+        await client.ping()
+        app.state.redis = client
+        app.state.rate_limiter = RedisTokenBucket(
+            client, capacity=DEFAULT_BUCKET_CAPACITY, refill_rate=DEFAULT_REFILL_RATE
+        )
+        breaker = NativeCircuitBreaker()
+        app.state.circuit_breaker = breaker
+        yield
+    finally:
+        if breaker is not None:
+            breaker.close()
+        await client.aclose()
+
+
+app = FastAPI(title="AgentGuard-Core Gateway",
+              description="Rate-limiting and resilience gateway for AI-agent tool calls.",
+              version="1.1.0", lifespan=lifespan)
+
 
 class ToolCallRequest(BaseModel):
-    agent_id: str = Field(..., example="agent_alpha")
-    tool_name: str = Field(..., example="execute_sql_query")
-    payload: dict = Field(default_factory=dict)
+    agent_id: str = Field(min_length=1, max_length=128)
+    tool_name: str = Field(min_length=1, max_length=128)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    simulate_failure: bool = False
 
-# Middleware for measuring proxy overhead latency
+
 @app.middleware("http")
-async def add_process_time_header(request: Request, call_next):
-    start_time = time.perf_counter()
+async def add_latency_header(request: Request, call_next):
+    import time
+    started = time.perf_counter()
     response = await call_next(request)
-    process_time_ms = (time.perf_counter() - start_time) * 1000
-    response.headers["X-AegisMesh-Latency-MS"] = f"{process_time_ms:.2f}"
+    response.headers["X-AgentGuard-Latency-MS"] = f"{(time.perf_counter() - started) * 1000:.3f}"
+    response.headers["X-AgentGuard-Gateway"] = "Active"
     return response
 
+
 @app.get("/health")
-def health_check():
-    return {"status": "HEALTHY", "system": "AegisMesh Gate"}
+async def health(request: Request):
+    client = getattr(request.app.state, "redis", None)
+    if client is None:
+        return {"status": "starting"}
+    try:
+        await client.ping()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Redis unavailable")
+    return {"status": "healthy", "service": "AgentGuard-Core"}
+
+
+async def get_rate_limiter(request: Request):
+    return request.app.state.rate_limiter
+
+
+def get_circuit_breaker(request: Request):
+    return request.app.state.circuit_breaker
+
 
 @app.post("/v1/execute")
-async def execute_tool(request: ToolCallRequest):
-    allowed, remaining = evaluate_rate_limit(request.agent_id, request.tool_name)
-    
-    if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={
-                "error": "AegisMesh Rate Limit Tripped",
-                "reason": "Agent infinite loop detected or per-tool capacity exceeded.",
-                "agent_id": request.agent_id,
-                "tool_name": request.tool_name
-            }
-        )
+async def execute_tool(req: ToolCallRequest, response: Response,
+                       limiter=Depends(get_rate_limiter),
+                       breaker=Depends(get_circuit_breaker)):
+    if not breaker.allow_request():
+        raise HTTPException(status_code=503,
+                            detail="Circuit breaker is open; downstream execution is blocked.",
+                            headers={"X-AgentGuard-Circuit-State": "OPEN"})
 
-    return {
-        "status": "ALLOWED",
-        "agent_id": request.agent_id,
-        "tool_name": request.tool_name,
-        "remaining_tokens": remaining,
-        "output": f"Simulated execution of {request.tool_name} completed."
-    }
+    allowed, remaining = await limiter.check(req.agent_id, req.tool_name)
+    if not allowed:
+        raise HTTPException(status_code=429,
+                            detail={"error": "rate_limit_exceeded",
+                                    "agent_id": req.agent_id, "tool_name": req.tool_name},
+                            headers={"X-AgentGuard-Circuit-State": breaker.state_name})
+
+    if req.simulate_failure:
+        breaker.record_failure()
+        raise HTTPException(status_code=502, detail="Simulated downstream failure.",
+                            headers={"X-AgentGuard-Circuit-State": breaker.state_name})
+
+    breaker.record_success()
+    response.headers["X-AgentGuard-Circuit-State"] = breaker.state_name
+    return {"status": "ALLOWED", "agent_id": req.agent_id, "tool_name": req.tool_name,
+            "remaining_tokens": remaining, "message": "Tool call passed AgentGuard-Core checks."}

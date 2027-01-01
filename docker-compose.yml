@@ -1,7 +1,11 @@
 services:
   redis:
     image: redis:7-alpine
-    container_name: agentguard_redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
     ports:
       - "6379:6379"
     networks:
@@ -9,15 +13,17 @@ services:
 
   gateway:
     build: .
-    container_name: agentguard_gateway
     ports:
       - "8000:8000"
     environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - CB_LIB_PATH=./libcircuit.so
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      DEFAULT_BUCKET_CAPACITY: ${DEFAULT_BUCKET_CAPACITY:-5}
+      DEFAULT_REFILL_RATE: ${DEFAULT_REFILL_RATE:-1}
+      CB_LIB_PATH: /usr/local/lib/libcircuit.so
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     networks:
       - agentguard-net
 

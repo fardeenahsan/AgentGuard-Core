@@ -1,106 +1,98 @@
-﻿# AgentGuard-Core
+# AgentGuard-Core
 
-A high-performance, multi-language resilience middleware and control plane for autonomous AI agents. Designed to sit between agent orchestration frameworks and downstream tools, preventing cascading failures, unbounded API costs, and race conditions under heavy concurrent load.
+AgentGuard-Core is a gateway prototype for AI-agent tool calls. It combines a Redis-backed token-bucket rate limiter with a native C++ circuit breaker behind a FastAPI HTTP endpoint.
 
----
+## Implemented
 
-## Architecture & Problem Statement
+- Per-agent, per-tool token buckets.
+- Atomic Redis Lua decisions shared by gateway workers.
+- Async Redis I/O in the FastAPI request path.
+- Native C++ circuit breaker called through Python `ctypes`.
+- CLOSED, OPEN, and HALF_OPEN states, with one half-open probe at a time.
+- Health endpoint and latency / circuit-state response headers.
+- Multi-stage Docker build that compiles the C++ library and copies it into the runtime image.
 
-Autonomous agents frequently trigger unconstrained tool calls (database queries, external REST APIs, LLM sub-invocations). Without proper backpressure, a single failing downstream dependency can cause resource exhaustion across the entire cluster. 
+Tool execution is currently simulated. This is a gateway/resilience prototype, not yet a real agent-framework or downstream-service integration.
 
-`AgentGuard-Core` provides a low-overhead proxy layer enforcing two core safety invariants:
-1. **Atomic Rate Limiting** to control token consumption and throughput per agent.
-2. **Circuit Breaking** to fast-fail traffic during downstream degradation without incurring garbage collection or interpreter lock overhead.
-
-```
-[ AI Agent Runtime ]
-        │
-        ▼ (HTTP POST /v1/execute)
-[ FastAPI Async Gateway ]
-        ├──► [ Redis (Lua Scripting) ] ───► Atomic Token Bucket Rate Limiter
-        └──► [ C++ State Machine (`libcircuit.so`) ] ───► O(1) Memory-Safe Circuit Breaker via FFI (`ctypes`)
-```
-
----
-
-## Core Technical Decisions & Trade-Offs
-
-### 1. C++ FFI (`ctypes`) over Pure Python for State Management
-* **The Problem:** Python's Global Interpreter Lock (GIL) and garbage collection pauses introduce unpredictable latency variance when evaluating high-frequency state machine transitions under concurrent request loads.
-* **The Solution:** The circuit breaker state machine is written in native C++, compiled into a shared library (`libcircuit.so`) with `-O3` optimization, and bound directly via Python `ctypes`. This guarantees $O(1)$ state evaluation with zero managed-runtime overhead during hot-path checks.
-
-### 2. Redis + Lua for Distributed Rate Limiting
-* **The Problem:** Standard check-then-set application logic in Python creates race conditions under high concurrency, leading to rate-limit leakage.
-* **The Solution:** The token bucket algorithm is implemented entirely inside an atomic **Redis Lua script**. Redis executes the script atomically, ensuring zero race conditions across multiple gateway replicas without locking the application layer.
-
----
-
-## Technical Stack
-
-* **Gateway & Routing:** Python 3.11, FastAPI, Uvicorn (Async I/O event loop)
-* **Core Runtime / FFI:** C++, POSIX threads, `g++` (`-fPIC -shared -O3`)
-* **State & Concurrency Control:** Redis 7, Lua scripting
-* **Containerization:** Docker, multi-stage builds, Docker Compose
-
----
-
-## Project Layout
+## Architecture
 
 ```text
-agentguard-core/
-├── main.py               # FastAPI application & FFI bindings
-├── circuit.cpp           # Native C++ circuit breaker state machine
-├── libcircuit.so         # Compiled shared object binary
-├── Dockerfile            # Container build instructions & C++ compiler pipeline
-├── docker-compose.yml    # Local multi-service orchestration (Gateway + Redis)
-├── requirements.txt      # Python dependencies
-└── README.md
+Agent / Client -> FastAPI async gateway
+                    |-> C++ circuit breaker (ctypes)
+                    |-> Async Redis -> atomic Lua token bucket
 ```
 
----
+## Run with Docker Compose
 
-## Quick Start (Docker)
+Requirements: Docker Desktop with its Linux container engine running.
 
-Ensure Docker and Docker Compose are installed, then run:
+```powershell
+docker compose up --build -d
+docker compose ps
+Invoke-RestMethod http://localhost:8000/health
+```
 
-```bash
-# Clone the repository
-git clone https://github.com/YOUR_USERNAME/agentguard-core.git
-cd agentguard-core
+Example request:
 
-# Build and spin up the containerized stack
+```powershell
+$body = @{
+  agent_id = "agent_alpha"
+  tool_name = "database_query"
+  payload = @{}
+} | ConvertTo-Json
+Invoke-RestMethod -Uri "http://localhost:8000/v1/execute" -Method Post -ContentType "application/json" -Body $body
+```
+
+Default bucket capacity is 5 requests and refill rate is 1 token/second. Exceeding the budget returns HTTP 429. Three consecutive simulated downstream failures open the circuit; an open circuit returns HTTP 503. Set `"simulate_failure": true` in the JSON body to exercise the demonstration failure path.
+
+## Tests
+
+```powershell
+python -m pip install -r requirements.txt
+python -m pytest -q
+```
+
+The Python tests cover the API paths and rate-limiter wrapper. The native C++ test compiles and exercises the circuit breaker when `g++` is available; CI runs it on Ubuntu.
+
+## Benchmark
+
+Raise the test bucket budget so the benchmark measures gateway capacity rather than the default rate limit:
+
+```powershell
+$env:DEFAULT_BUCKET_CAPACITY = "1000000"
+$env:DEFAULT_REFILL_RATE = "1000000"
+docker compose up --build -d
+python scripts/benchmark.py --requests 10000 --concurrency 100
+```
+
+The script reports observed throughput, mean latency, p50/p95/p99 latency, status counts, and transport/server errors. Results depend on hardware, Docker, Redis, and concurrency settings. **No performance result is claimed until measured on a documented environment.**
+
+Restore defaults:
+
+```powershell
+Remove-Item Env:DEFAULT_BUCKET_CAPACITY -ErrorAction SilentlyContinue
+Remove-Item Env:DEFAULT_REFILL_RATE -ErrorAction SilentlyContinue
+docker compose down
 docker compose up --build -d
 ```
 
-### Verifying Gateway Health & Telemetry
+## Configuration
 
-Send a test payload through the gateway:
+| Variable | Default | Purpose |
+|---|---:|---|
+| `REDIS_HOST` | `localhost` | Redis hostname |
+| `REDIS_PORT` | `6379` | Redis port |
+| `DEFAULT_BUCKET_CAPACITY` | `5` | Maximum tokens per agent/tool |
+| `DEFAULT_REFILL_RATE` | `1.0` | Tokens replenished per second |
+| `CB_LIB_PATH` | `./libcircuit.so` | Native shared-library path |
 
-```powershell
-Invoke-RestMethod -Uri "http://localhost:8000/v1/execute" -Method Post -ContentType "application/json" -Body '{"agent_id": "agent_alpha", "tool_name": "db", "payload": {}}'
-```
+## Current limitations
 
-**Expected Response:**
-```text
-status          : ALLOWED
-agent_id        : agent_alpha
-tool_name       : db
-remaining_tokens: 4
-output          : Simulated execution of db completed.
-```
-
----
-
-## Telemetry & Observability Headers
-
-Every request processed through the gateway injects low-overhead debugging and MLOps headers for real-time tracing:
-
-* `X-AgentGuard-Gateway`: Confirms active routing through the control plane.
-* `X-AgentGuard-Latency-MS`: Microsecond-precision execution tracking.
-* `X-AgentGuard-Circuit-State`: Real-time state of downstream tool connections (`CLOSED`, `OPEN`, `TRIPPED`).
-
----
+- Tool execution is simulated; authentication, authorization, and real downstream adapters are not implemented.
+- Circuit-breaker state is local to each gateway process, not shared across replicas.
+- Redis and the native library are required at application startup; protections are not silently bypassed if either is missing.
+- Benchmark results must be collected on the target environment before being used as performance claims.
 
 ## License
 
-Distributed under the MIT License.
+MIT
