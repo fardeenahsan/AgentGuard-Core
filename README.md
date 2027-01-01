@@ -52,11 +52,11 @@ python -m pip install -r requirements.txt
 python -m pytest -q
 ```
 
-The Python tests cover the API paths and rate-limiter wrapper. The native C++ test compiles and exercises the circuit breaker when `g++` is available; CI runs it on Ubuntu.
+The Python tests cover API behavior, Redis failure handling, rate-limit ordering, and the rate-limiter wrapper. The native C++ test compiles and exercises the circuit breaker when `g++` is available; CI runs it on Ubuntu. Runtime dependencies are separated from test-only dependencies.
 
 ## Benchmark
 
-The benchmark sends concurrent POST requests to `/v1/execute` and reports throughput, mean latency, p50/p95/p99 latency, status counts, and transport/server errors.
+The benchmark sends concurrent POST requests to `/v1/execute` and reports throughput, mean latency, nearest-rank p50/p95/p99 latency, status counts, successful 2xx responses, non-2xx responses, and transport errors. HTTP 4xx responses (including 429) are not counted as successful throughput.
 
 Measurements on the local Docker environment, each with 10,000 requests at concurrency 100 and an elevated token-bucket budget:
 
