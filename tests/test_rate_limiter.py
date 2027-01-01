@@ -9,9 +9,12 @@ class FakeRedis:
 
     def register_script(self, source):
         assert 'redis.call("HSET"' in source
+        assert 'redis.call("TIME")' in source
+
         async def execute(*, keys, args):
             self.keys, self.args = keys, args
             return [1, 3]
+
         return execute
 
 
