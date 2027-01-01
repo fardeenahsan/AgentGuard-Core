@@ -58,24 +58,23 @@ The Python tests cover the API paths and rate-limiter wrapper. The native C++ te
 
 The benchmark sends concurrent POST requests to `/v1/execute` and reports throughput, mean latency, p50/p95/p99 latency, status counts, and transport/server errors.
 
-The Redis token bucket uses one atomic Lua script with Redis server time and a compact string-backed state. The v2 key namespace avoids collisions with keys created by the previous hash-backed script. Each decision uses one Redis GET and one SET-with-expiry instead of separate hash reads, hash writes, and expiry commands.
+Measurements on the local Docker environment, each with 10,000 requests at concurrency 100 and an elevated token-bucket budget:
 
-Local baseline measurements (10,000 requests, concurrency 100, elevated bucket budget):
+| Configuration | Throughput | Mean | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|---:|
+| Original hash-backed limiter, 1 worker | 118.32 RPS | 798.116 ms | 512.466 ms | 2,509.15 ms | 4,117.488 ms |
+| Original limiter, 4 workers | 98.70 RPS | 961.263 ms | 568.524 ms | 3,186.611 ms | 5,859.6 ms |
+| Compact string-backed limiter, 1 worker | 107.16 RPS | 883.927 ms | 588.924 ms | 2,709.516 ms | 4,353.646 ms |
 
-| Configuration | Throughput | Mean | p50 | p95 | p99 | HTTP 200 |
-|---|---:|---:|---:|---:|---:|---:|
-| 1 Uvicorn worker, original hash script | 118.32 RPS | 798.116 ms | 512.466 ms | 2,509.15 ms | 4,117.488 ms | 10,000 |
-| 4 Uvicorn workers, original hash script | 98.70 RPS | 961.263 ms | 568.524 ms | 3,186.611 ms | 5,859.6 ms | 10,000 |
+The four-worker and compact string-backed variants both performed worse than the original one-worker/hash-backed baseline on this machine. The implementation therefore retains the original hash-backed Redis Lua limiter and one Uvicorn worker. These are local prototype measurements, not production capacity guarantees. Results depend on host CPU, Docker resource allocation, Redis, and workload.
 
-The four-worker run performed worse on this local machine, so the Dockerfile retains one worker. The compact Redis script is a subsequent optimization and must be measured independently; no performance improvement is claimed until the next benchmark completes. Results depend on host CPU, Docker resource allocation, Redis, and workload.
-
-Run from the repository root:
+Run the benchmark from the repository root:
 
 ```powershell
 $env:DEFAULT_BUCKET_CAPACITY="1000000"; $env:DEFAULT_REFILL_RATE="1000000"; docker compose up --build -d --force-recreate gateway; python scripts/benchmark.py --url http://localhost:8000 --requests 10000 --concurrency 100
 ```
 
-Restore defaults:
+Restore default rate-limit settings:
 
 ```powershell
 Remove-Item Env:DEFAULT_BUCKET_CAPACITY -ErrorAction SilentlyContinue
