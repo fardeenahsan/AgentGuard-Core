@@ -58,21 +58,20 @@ The Python tests cover the API paths and rate-limiter wrapper. The native C++ te
 
 The benchmark script sends concurrent POST requests to `/v1/execute` and reports throughput, mean latency, p50/p95/p99 latency, status counts, and transport/server errors.
 
-A baseline run on the local Docker environment (10,000 requests, concurrency 100, single Uvicorn worker) recorded:
+Two local Docker measurements were collected with 10,000 requests at concurrency 100 and an elevated token-bucket budget:
 
-| Metric | Observed |
-|---|---:|
-| Throughput | 118.32 requests/second |
-| Mean latency | 798.116 ms |
-| p50 latency | 512.466 ms |
-| p95 latency | 2,509.15 ms |
-| p99 latency | 4,117.488 ms |
-| HTTP 200 responses | 10,000 / 10,000 |
-| HTTP 429 / transport or server errors | 0 / 0 |
+| Metric | 1 Uvicorn worker | 4 Uvicorn workers |
+|---|---:|---:|
+| Throughput | 118.32 requests/second | 98.70 requests/second |
+| Mean latency | 798.116 ms | 961.263 ms |
+| p50 latency | 512.466 ms | 568.524 ms |
+| p95 latency | 2,509.15 ms | 3,186.611 ms |
+| p99 latency | 4,117.488 ms | 5,859.6 ms |
+| HTTP 200 responses | 10,000 / 10,000 | 10,000 / 10,000 |
 
-The Docker gateway is configured for four Uvicorn workers to test improved concurrency. These baseline measurements were collected before that worker change; rerun the command below to measure the tuned configuration on your machine. Results depend on host CPU, Docker resource allocation, Redis, and concurrency. Do not treat baseline figures as measurements of the four-worker configuration.
+On this specific local test, four workers performed worse. The Dockerfile therefore retains the single-worker configuration rather than presenting an unverified optimization as an improvement. These are local prototype measurements, not production capacity guarantees. Results depend on host CPU, Docker resource allocation, Redis, and workload characteristics.
 
-Run this PowerShell command from the repository root:
+Run the benchmark from the repository root:
 
 ```powershell
 $env:DEFAULT_BUCKET_CAPACITY="1000000"; $env:DEFAULT_REFILL_RATE="1000000"; docker compose up --build -d --force-recreate gateway; python scripts/benchmark.py --url http://localhost:8000 --requests 10000 --concurrency 100
