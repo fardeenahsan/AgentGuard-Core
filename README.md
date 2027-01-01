@@ -56,18 +56,29 @@ The Python tests cover the API paths and rate-limiter wrapper. The native C++ te
 
 ## Benchmark
 
-Raise the test bucket budget so the benchmark measures gateway capacity rather than the default rate limit:
+The benchmark script sends concurrent POST requests to `/v1/execute` and reports throughput, mean latency, p50/p95/p99 latency, status counts, and transport/server errors.
+
+A baseline run on the local Docker environment (10,000 requests, concurrency 100, single Uvicorn worker) recorded:
+
+| Metric | Observed |
+|---|---:|
+| Throughput | 118.32 requests/second |
+| Mean latency | 798.116 ms |
+| p50 latency | 512.466 ms |
+| p95 latency | 2,509.15 ms |
+| p99 latency | 4,117.488 ms |
+| HTTP 200 responses | 10,000 / 10,000 |
+| HTTP 429 / transport or server errors | 0 / 0 |
+
+The Docker gateway is configured for four Uvicorn workers to test improved concurrency. These baseline measurements were collected before that worker change; rerun the command below to measure the tuned configuration on your machine. Results depend on host CPU, Docker resource allocation, Redis, and concurrency. Do not treat baseline figures as measurements of the four-worker configuration.
+
+Run this PowerShell command from the repository root:
 
 ```powershell
-$env:DEFAULT_BUCKET_CAPACITY = "1000000"
-$env:DEFAULT_REFILL_RATE = "1000000"
-docker compose up --build -d
-python scripts/benchmark.py --requests 10000 --concurrency 100
+$env:DEFAULT_BUCKET_CAPACITY="1000000"; $env:DEFAULT_REFILL_RATE="1000000"; docker compose up --build -d --force-recreate gateway; python scripts/benchmark.py --url http://localhost:8000 --requests 10000 --concurrency 100
 ```
 
-The script reports observed throughput, mean latency, p50/p95/p99 latency, status counts, and transport/server errors. Results depend on hardware, Docker, Redis, and concurrency settings. **No performance result is claimed until measured on a documented environment.**
-
-Restore defaults:
+Restore the default rate-limit settings:
 
 ```powershell
 Remove-Item Env:DEFAULT_BUCKET_CAPACITY -ErrorAction SilentlyContinue
