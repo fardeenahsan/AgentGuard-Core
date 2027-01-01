@@ -12,6 +12,7 @@ AgentGuard-Core is a gateway prototype for AI-agent tool calls. It combines a Re
 - Native C++ circuit breaker called through Python `ctypes`.
 - CLOSED, OPEN, and HALF_OPEN states, with one half-open probe at a time.
 - Health endpoint and latency / circuit-state response headers.
+- Pure ASGI telemetry middleware and disabled Uvicorn access logging to reduce per-request hot-path overhead.
 - Multi-stage Docker build that compiles the C++ library and copies it into the runtime image.
 
 Tool execution is currently simulated. This is a gateway/resilience prototype, not yet a real agent-framework or downstream-service integration.
@@ -68,7 +69,7 @@ Measurements on the local Docker environment, each with 10,000 requests at concu
 | Original limiter, 4 workers | 98.70 RPS | 961.263 ms | 568.524 ms | 3,186.611 ms | 5,859.6 ms |
 | Compact string-backed limiter, 1 worker | 107.16 RPS | 883.927 ms | 588.924 ms | 2,709.516 ms | 4,353.646 ms |
 
-The four-worker and compact string-backed variants both performed worse than the original one-worker/hash-backed baseline on this machine. The implementation therefore retains the original hash-backed Redis Lua limiter and one Uvicorn worker. These are local prototype measurements, not production capacity guarantees. Results depend on host CPU, Docker resource allocation, Redis, and workload.
+The four-worker and compact string-backed variants both performed worse than the original one-worker/hash-backed baseline on this machine. The implementation therefore retains the original hash-backed Redis Lua limiter and one Uvicorn worker. These are measurements from earlier code revisions on the local Docker environment, not measurements of the latest hot-path changes and not production capacity guarantees. Re-run the benchmark after rebuilding before comparing performance. Results depend on host CPU, Docker resource allocation, Redis, and workload.
 
 Run the benchmark from the repository root:
 
