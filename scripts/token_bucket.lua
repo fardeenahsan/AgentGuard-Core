@@ -1,9 +1,8 @@
--- KEYS[1]: bucket key; ARGV[1]: capacity; ARGV[2]: refill rate (tokens/second)
+-- KEYS[1]: bucket key; ARGV[1]: capacity; ARGV[2]: refill rate; ARGV[3]: timestamp
 local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
 local refill_rate = tonumber(ARGV[2])
-local redis_time = redis.call("TIME")
-local now = tonumber(redis_time[1]) + tonumber(redis_time[2]) / 1000000
+local now = tonumber(ARGV[3])
 local data = redis.call("HMGET", key, "tokens", "last_updated")
 local tokens = tonumber(data[1])
 local last_updated = tonumber(data[2])
