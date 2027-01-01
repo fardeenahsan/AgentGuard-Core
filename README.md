@@ -1,6 +1,10 @@
 # AgentGuard-Core
 
-AgentGuard-Core is a gateway prototype for AI-agent tool calls. It combines a Redis-backed token-bucket rate limiter with a native C++ circuit breaker behind a FastAPI HTTP endpoint.
+[![CI](https://github.com/fardeenahsan/AgentGuard-Core/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fardeenahsan/AgentGuard-Core/actions/workflows/ci.yml)
+
+**A fault-tolerant gateway prototype for AI-agent tool calls.** AgentGuard combines asynchronous FastAPI request handling, an atomic Redis/Lua token-bucket rate limiter, and a native C++ circuit breaker to control request volume and contain simulated downstream failures.
+
+> **Project status:** Core gateway, automated tests, and Redis-backed end-to-end smoke checks are implemented. Tool execution is currently simulated; this is not yet a production-ready agent execution platform.
 
 ## Implemented
 
@@ -25,11 +29,15 @@ Agent / Client -> FastAPI async gateway
                     |-> Async Redis -> atomic Lua token bucket
 ```
 
-## Run with Docker Compose
+## Quick Start
 
-Requirements: Docker Desktop with its Linux container engine running.
+Requirements: Git, Docker Desktop (Linux containers), and Docker Compose.
+
+Clone the repository and start the gateway plus Redis:
 
 ```powershell
+git clone https://github.com/fardeenahsan/AgentGuard-Core.git
+cd AgentGuard-Core
 docker compose up --build -d
 docker compose ps
 Invoke-RestMethod http://localhost:8000/health
@@ -49,6 +57,8 @@ Invoke-RestMethod -Uri "http://localhost:8000/v1/execute" -Method Post -ContentT
 Default bucket capacity is 5 requests and refill rate is 1 token/second. Exceeding the budget returns HTTP 429. Three consecutive simulated downstream failures open the circuit; an open circuit returns HTTP 503. Set `"simulate_failure": true` in the JSON body to exercise the demonstration failure path.
 
 ## Tests
+
+Run the unit and native circuit-breaker tests:
 
 ```powershell
 python -m pip install -r requirements-dev.txt
